@@ -1,5 +1,8 @@
 name: CI-CD without registry
 
+# Déclenchement :
+# - À chaque push sur main
+# - Ou manuellement depuis GitHub Actions (workflow_dispatch)
 on:
   push:
     branches: ["main"]
@@ -10,16 +13,20 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout
+      # 1) Récupération du code source
+      - name: Checkout source code
         uses: actions/checkout@v4
 
+      # 2) Construction de l’image Docker localement (sur le runner GitHub)
       - name: Build Docker image
         run: docker build -t demo-devops:latest .
 
+      # 3) Sauvegarde de l’image dans un fichier TAR pour transfert
       - name: Save Docker image to TAR
         run: docker save demo-devops:latest -o image.tar
 
-      - name: Upload TAR
+      # 4) Upload du TAR comme artefact pour le partager avec le job "deploy"
+      - name: Upload TAR artifact
         uses: actions/upload-artifact@v4
         with:
           name: docker-image
@@ -30,35 +37,48 @@ jobs:
     needs: build
 
     steps:
-      - name: Download TAR
+      # 5) Télécharger le TAR généré par le job "build"
+      - name: Download TAR artifact
         uses: actions/download-artifact@v4
         with:
           name: docker-image
 
+      # 6) Transférer le fichier image.tar vers le serveur via SCP
+      # On utilise appleboy/scp-action en mode direct pour éviter les erreurs de tar.
       - name: Transfer image.tar to server
         uses: appleboy/scp-action@v0.1.7
         with:
           host: ${{ secrets.SERVER_HOST }}
           username: ${{ secrets.SERVER_USER }}
           key: ${{ secrets.SERVER_SSH_KEY }}
+          port: 22
           source: "image.tar"
           target: "/home/${{ secrets.SERVER_USER }}/deploy/"
+          strip_components: 0       # IMPORTANT : ne pas modifier la structure
+          rm: false                 # Ne pas supprimer après le transfert
+          overwrite: true           # Toujours remplacer l'ancien fichier
 
-      - name: Deploy on server
+      # 7) SSH sur le serveur pour charger l’image et relancer le conteneur
+      - name: Deploy on server via SSH
         uses: appleboy/ssh-action@v1.0.3
         with:
           host: ${{ secrets.SERVER_HOST }}
           username: ${{ secrets.SERVER_USER }}
           key: ${{ secrets.SERVER_SSH_KEY }}
           script: |
+            echo "=== Passage dans le répertoire deploy ==="
             cd ~/deploy
+
+            echo "=== Chargement de l'image Docker envoyée ==="
             docker load -i image.tar
 
-            # Stop and remove container if exists
+            echo "=== Arrêt et suppression de l'ancien conteneur (si existe) ==="
             docker rm -f demo-devops || true
 
-            # Relaunch
+            echo "=== Lancement du nouveau conteneur ==="
             docker run -d \
               --name demo-devops \
-              -p 8000:8000 \
+              -p 9999:9999 \
               demo-devops:latest
+
+            echo "=== Déploiement terminé avec succès 🎉 ==="
